@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import RideMap from './ride-map';
 import { getSupabase } from './supabase';
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -81,9 +82,9 @@ function RideForm({ editing, submit, cancel, pending }) {
   );
 }
 
-function RideCard({ ride, openSeats, children }) {
+function RideCard({ ride, openSeats, highlighted, children }) {
   return (
-    <article className="panel ride-card">
+    <article className={highlighted ? "panel ride-card highlighted-ride" : "panel ride-card"}>
       <div className="route">
         <div><span>Pickup</span><strong>{ride.origin}</strong></div>
         <div><span>Destination</span><strong>{ride.destination}</strong></div>
@@ -98,6 +99,42 @@ function RideCard({ ride, openSeats, children }) {
   );
 }
 
+const sampleTrips = [
+  { id: 'spokane', origin: 'WSU Visitor Center', destination: 'Spokane Airport', seats: 2, contribution_cents: 1000 },
+  { id: 'seattle', origin: 'WSU Visitor Center', destination: 'Seattle', seats: 3, contribution_cents: 2200 },
+  { id: 'moscow', origin: 'WSU Visitor Center', destination: 'Moscow', seats: 1, contribution_cents: 0 },
+];
+
+function DemoPreview({ onClose }) {
+  const [selected, setSelected] = useState(sampleTrips[0].id);
+  const trip = sampleTrips.find(({ id }) => id === selected);
+  const heading = useRef(null);
+  useEffect(() => { heading.current?.focus(); }, []);
+
+  return (
+    <section className="panel demo-panel wrap" aria-labelledby="demo-title">
+      <div className="demo-heading">
+        <div><p className="eyebrow">Interactive preview</p><h2 id="demo-title" ref={heading} tabIndex={-1}>Explore sample trips</h2></div>
+        <button className="secondary" type="button" onClick={onClose}>Close preview</button>
+      </div>
+      <p className="muted">Pick a destination to compare cost and seat availability. These sample trips can’t be booked.</p>
+      <div className="demo-grid">
+        <RideMap rides={sampleTrips} selected={selected} onSelect={setSelected} />
+        <div className="demo-details">
+          <label>Sample destination<select value={selected} onChange={(event) => setSelected(event.target.value)}>
+            {sampleTrips.map(({ id, destination }) => <option key={id} value={id}>{destination}</option>)}
+          </select></label>
+          <dl aria-live="polite">
+            <div><dt>Pickup</dt><dd>{trip.origin}</dd></div>
+            <div><dt>Open seats</dt><dd>{trip.seats}</dd></div>
+            <div><dt>Gas share</dt><dd>{displayPrice(trip.contribution_cents)}</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function RideWorkspace({ client, user }) {
   const [view, setView] = useState('Find rides');
   const [rides, setRides] = useState([]);
@@ -105,6 +142,10 @@ function RideWorkspace({ client, user }) {
   const [availability, setAvailability] = useState({});
   const [filter, setFilter] = useState({ destination: '', date: '' });
   const [editing, setEditing] = useState(null);
+  const [mapMode, setMapMode] = useState(false);
+  const [selectedRide, setSelectedRide] = useState(null);
+  const [sort, setSort] = useState('departure');
+  const [openOnly, setOpenOnly] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
@@ -180,11 +221,17 @@ function RideWorkspace({ client, user }) {
 
   const ownRequests = requests.filter((request) => request.passenger_id === user.id);
   const rideById = new Map(rides.map((ride) => [ride.id, ride]));
-  const found = rides.filter((ride) =>
-    Date.parse(ride.departure_at) > Date.now()
-    && ride.destination.toLowerCase().includes(filter.destination.trim().toLowerCase())
-    && (!filter.date || localDateTime(ride.departure_at).startsWith(filter.date))
-  );
+  const found = useMemo(() => {
+    const matching = rides.filter((ride) =>
+      Date.parse(ride.departure_at) > Date.now()
+      && ride.destination.toLowerCase().includes(filter.destination.trim().toLowerCase())
+      && (!filter.date || localDateTime(ride.departure_at).startsWith(filter.date))
+      && (!openOnly || availability[ride.id] > 0)
+    );
+    if (sort === 'price') matching.sort((a, b) => a.contribution_cents - b.contribution_cents);
+    if (sort === 'seats') matching.sort((a, b) => (availability[b.id] ?? 0) - (availability[a.id] ?? 0));
+    return matching;
+  }, [rides, filter, openOnly, sort, availability]);
   const ownRides = rides.filter((ride) => ride.driver_id === user.id);
 
   return (
@@ -215,13 +262,39 @@ function RideWorkspace({ client, user }) {
                   onChange={(event) => setFilter({ ...filter, destination: event.target.value })} /></label>
                 <label>Departure date<input type="date" value={filter.date}
                   onChange={(event) => setFilter({ ...filter, date: event.target.value })} /></label>
-                <button className="secondary" type="button" onClick={() => setFilter({ destination: '', date: '' })}>Clear filters</button>
+                <button className="secondary" type="button" onClick={() => {
+                  setFilter({ destination: '', date: '' });
+                  setOpenOnly(false);
+                }}>Clear filters</button>
               </div>
-              <p className="results-count" role="status">{found.length} {found.length === 1 ? 'ride' : 'rides'} found</p>
+              <div className="results-toolbar">
+                <p className="results-count" role="status">{found.length} {found.length === 1 ? 'ride' : 'rides'} found</p>
+                <label className="inline-filter"><input type="checkbox" checked={openOnly}
+                  onChange={(event) => setOpenOnly(event.target.checked)} /> Open seats only</label>
+                <label className="inline-filter">Sort by <select value={sort} onChange={(event) => setSort(event.target.value)}>
+                  <option value="departure">Soonest departure</option>
+                  <option value="price">Lowest gas share</option>
+                  <option value="seats">Most open seats</option>
+                </select></label>
+                <button className="secondary" type="button" aria-pressed={mapMode}
+                  onClick={() => setMapMode(!mapMode)}>Map view</button>
+              </div>
+              {mapMode && found.length > 0 && (
+                <div className="panel map-panel">
+                  <RideMap rides={found} selected={selectedRide} onSelect={setSelectedRide} />
+                  <div className="button-row map-choices" aria-label="Highlight a trip">
+                    {found.map((ride) => <button className="secondary" type="button" key={ride.id}
+                      aria-pressed={selectedRide === ride.id} onClick={() => setSelectedRide(ride.id)}>
+                      {ride.destination}
+                    </button>)}
+                  </div>
+                </div>
+              )}
               <div className="ride-list">
                 {found.map((ride) => {
                   const booking = ownRequests.find((request) => request.ride_id === ride.id);
-                  return <RideCard key={ride.id} ride={ride} openSeats={availability[ride.id]}>
+                  return <RideCard key={ride.id} ride={ride} openSeats={availability[ride.id]}
+                    highlighted={mapMode && selectedRide === ride.id}>
                     {ride.driver_id === user.id ? <span className="status">Your listing</span>
                       : booking ? <span className="status">{booking.status}</span>
                       : <button type="button" className="secondary" disabled={pending || !availability[ride.id]}
@@ -289,6 +362,7 @@ function RideWorkspace({ client, user }) {
 export default function Home() {
   const [account, setAccount] = useState({ ready: false, client: null, user: null });
   const [authError, setAuthError] = useState('');
+  const [preview, setPreview] = useState(false);
 
   useEffect(() => {
     const client = getSupabase();
@@ -323,6 +397,9 @@ export default function Home() {
             <p className="eyebrow">Washington State University</p>
             <h1>Share the ride.</h1>
             <p className="hero-copy">Find a seat or offer one. A carpool board for WSU students traveling around Pullman and beyond.</p>
+            <button className="preview-button" type="button" aria-expanded={preview} onClick={() => setPreview(!preview)}>
+              {preview ? 'Hide sample trips' : 'Explore the map'} <span aria-hidden="true">↗</span>
+            </button>
             <div className="route-art" aria-hidden="true">
               <span className="route-label"><i />Pullman</span>
               <span className="route-label"><i />Spokane</span>
@@ -331,6 +408,7 @@ export default function Home() {
           </section>
           {!account.ready ? <p role="status">Loading sign-in…</p> : account.client ? <AccountForm client={account.client} /> :
             <p className="panel" role="status">Connect Supabase to enable accounts and ride listings.</p>}
+          {preview && <DemoPreview onClose={() => setPreview(false)} />}
         </main>
       )}
     </>
