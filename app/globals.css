@@ -194,3 +194,42 @@ a.primary, a.secondary { display: inline-block; text-decoration: none; }
 .ride-card dl { padding-top: 14px; border-top: 1px solid var(--line); }
 .ride-card .route strong { font-size: 1.26rem; letter-spacing: -.025em; }
 .ride-card > a { width: fit-content; color: var(--crimson); font-weight: 700; }
+
+.account-page { max-width: 950px; }
+.account-page > h1 { margin-bottom: 24px; }
+.profile-header { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.profile-avatar {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  flex: 0 0 68px;
+  border-radius: 50%;
+  background: #f4dce5;
+  color: var(--dark-crimson);
+  font-size: 1.55rem;
+  font-weight: 800;
+}
+.profile-identity { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.profile-header button { margin-left: auto; }
+.profile-section { margin-top: 16px; }
+.profile-section h2 { margin-bottom: 10px; }
+.activity-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.activity-grid > div { padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.activity-grid dt { color: var(--ink); font-weight: 650; }
+.activity-grid dd { color: var(--crimson); font-size: 1.75rem; }
+.activity-grid p, .profile-trip-list time { display: block; color: var(--light-ink); font-size: .78rem; }
+.profile-trips { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.profile-trip-group { min-width: 0; }
+.profile-trip-group h3 { font-size: 1rem; margin: 8px 0; }
+.profile-trip-list { list-style: none; padding: 0; margin: 0; }
+.profile-trip-list li { display: flex; justify-content: space-between; gap: 10px; align-items: start; padding-block: 10px; border-top: 1px solid var(--line); }
+.profile-trip-list a { font-weight: 650; overflow-wrap: anywhere; }
+.profile-form { max-width: 470px; }
+#account-settings button { margin-top: 8px; }
+#account-settings > p { overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .activity-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .profile-trips { grid-template-columns: 1fr; }
+  .profile-header button { margin-left: 0; }
+}

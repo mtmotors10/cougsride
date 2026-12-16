@@ -1,7 +1,9 @@
+import { redirect } from 'next/navigation';
 import CougsRide from '../cougsride';
 
 export default async function Page({ searchParams }) {
   const { tab } = await searchParams;
-  const initialTab = tab === 'requests' ? 'My requests' : tab === 'upcoming' ? 'Upcoming rides' : 'My rides';
+  if (tab === 'upcoming') redirect('/profile#trips-heading');
+  const initialTab = tab === 'requests' ? 'My requests' : 'My rides';
   return <CougsRide mode="my-rides" initialTab={initialTab} />;
 }
