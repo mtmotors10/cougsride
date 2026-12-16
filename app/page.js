@@ -18,7 +18,7 @@ function localDateTime(value) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function AccountForm({ client }) {
+function AccountForm({ client, intent }) {
   const [register, setRegister] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -47,8 +47,11 @@ function AccountForm({ client }) {
   }
 
   return (
-    <section className="panel account-panel">
+    <section className="panel account-panel" id="ride-access" tabIndex={-1}>
       <h2>{register ? 'Create an account' : 'Sign in'}</h2>
+      {intent && <p className="muted">
+        {intent === 'post' ? 'Sign in and verify your WSU student access to post a ride.' : 'Sign in and verify your WSU student access to request a seat.'}
+      </p>}
       <form className="form-stack" onSubmit={submit}>
         {register && <label>Name<input name="name" autoComplete="name" maxLength={70} required /></label>}
         <label>{register ? 'WSU email' : 'Email'}<input name="email" type="email" autoComplete="email" required /></label>
@@ -122,7 +125,7 @@ function RideCard({ ride, openSeats, highlighted, driver, children }) {
         <div><dt>Departure</dt><dd>{dateTime.format(new Date(ride.departure_at))}</dd></div>
         <div><dt>Open seats</dt><dd>{openSeats ?? '—'}</dd></div>
         <div><dt>Gas share</dt><dd>{displayPrice(ride.contribution_cents)}</dd></div>
-        <div><dt>Vehicle</dt><dd>{ride.vehicle ?? 'Not listed'}</dd></div>
+        {ride.vehicle !== undefined && <div><dt>Vehicle</dt><dd>{ride.vehicle ?? 'Not listed'}</dd></div>}
         {driver && <div><dt>Driver</dt><dd><Reputation profile={driver} /></dd></div>}
       </dl>
       {children}
@@ -166,6 +169,71 @@ function DemoPreview({ onClose }) {
       </div>
     </section>
   );
+}
+
+function PublicRideBoard({ client, onAction }) {
+  const [rides, setRides] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [query, setQuery] = useState('');
+  const [mapMode, setMapMode] = useState(false);
+  const [selectedRide, setSelectedRide] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    client.rpc('browse_public_rides').then(({ data, error: requestError }) => {
+      if (!active) return;
+      setRides(data ?? []);
+      setError(Boolean(requestError));
+      setLoading(false);
+    }).catch(() => {
+      if (!active) return;
+      setError(true);
+      setLoading(false);
+    });
+    return () => { active = false; };
+  }, [client]);
+
+  const matches = useMemo(() => rides.filter((ride) =>
+    ride.destination.toLowerCase().includes(query.trim().toLowerCase())
+  ), [rides, query]);
+
+  return <section className="public-board" aria-labelledby="public-board-title">
+    <div className="workspace-heading">
+      <div><p className="eyebrow">Open to browse</p><h2 id="public-board-title">Find a ride</h2></div>
+      <button type="button" className="primary" onClick={() => onAction('post')}>Post a ride</button>
+    </div>
+    <p className="muted">Explore upcoming rides to popular destinations. Membership verification is required to request a seat or post a ride.</p>
+    <div className="panel results-toolbar">
+      <label className="public-search">Destination<input placeholder="Try Walmart or WSU Campus" value={query}
+        onChange={(event) => setQuery(event.target.value)} /></label>
+      <button className="secondary" type="button" aria-pressed={mapMode} onClick={() => setMapMode(!mapMode)}>Map view</button>
+    </div>
+    {loading ? <p role="status">Loading rides…</p> : error ? <p role="alert">Could not load upcoming rides. Try again after refreshing.</p> : (
+      <>
+        <p className="results-count" role="status">{matches.length} {matches.length === 1 ? 'ride' : 'rides'} found</p>
+        {mapMode && matches.length > 0 && <div className="panel map-panel">
+          <RideMap rides={matches} selected={selectedRide} onSelect={setSelectedRide} />
+          <div className="button-row map-choices" aria-label="Highlight a trip">
+            {matches.map((ride) => <button className="secondary" type="button" key={ride.id}
+              aria-pressed={selectedRide === ride.id} onClick={() => setSelectedRide(ride.id)}>{ride.destination}</button>)}
+          </div>
+        </div>}
+        <div className="ride-list">
+          {matches.map((ride) => <RideCard key={ride.id} ride={ride} openSeats={ride.open_seats}
+            highlighted={mapMode && selectedRide === ride.id}>
+            <button className="secondary" type="button" disabled={ride.open_seats < 1}
+              onClick={() => onAction('request')}>{ride.open_seats ? 'Request seat' : 'Ride full'}</button>
+          </RideCard>)}
+          {!matches.length && <p className="empty">No upcoming rides match your search.</p>}
+        </div>
+      </>
+    )}
+  </section>;
+}
+
+function focusRideAccess() {
+  document.getElementById('ride-access')?.focus();
 }
 
 function RideWorkspace({ client, user }) {
@@ -429,6 +497,8 @@ function StudentGate({ client, user }) {
   const [status, setStatus] = useState(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [intent, setIntent] = useState(null);
+  const gate = useRef(null);
 
   const check = useCallback(async () => {
     const [access, request] = await Promise.all([
@@ -444,15 +514,23 @@ function StudentGate({ client, user }) {
   }, [client, user.id]);
 
   useEffect(() => { check(); }, [check]);
+  useEffect(() => { if (intent) gate.current?.focus(); }, [intent]);
 
   if (status === 'approved') return <RideWorkspace client={client} user={user} />;
 
   return <main id="main" className="workspace wrap">
-    <section className="panel">
-      <h1>Student verification</h1>
+    <PublicRideBoard client={client} onAction={(next) => {
+      if (next === intent) gate.current?.focus();
+      else setIntent(next);
+    }} />
+    {intent && <section className="panel verification-panel" ref={gate} tabIndex={-1}>
+      <div className="demo-heading">
+        <h2>{intent === 'post' ? 'Verify to post a ride' : 'Verify to request a seat'}</h2>
+        <button type="button" className="secondary" onClick={() => setIntent(null)}>Keep browsing</button>
+      </div>
       {status === null ? <p role="status">Checking your access…</p> :
-        status === 'pending' ? <p>Your request is pending. The CougsRide organizer must confirm your WSU email ownership and current student status.</p> :
-        <p>Sign in with your @wsu.edu email and submit a request for the CougsRide organizer to review.</p>}
+        status === 'pending' ? <p>Your request is pending. You can keep browsing while the organizer reviews it.</p> :
+        <p>Sign in with your @wsu.edu email to request student verification. A CougsRide organizer reviews requests.</p>}
       {error && <p className="feedback error" role="alert">{error}</p>}
       <div className="button-row nearby">
         {status === 'unverified' && schoolEmail.test(user.email ?? '') && <button className="primary" type="button"
@@ -466,7 +544,7 @@ function StudentGate({ client, user }) {
           }}>Request student verification</button>}
         <button className="secondary" type="button" disabled={pending} onClick={check}>Check status</button>
       </div>
-    </section>
+    </section>}
   </main>;
 }
 
@@ -474,6 +552,7 @@ export default function Home() {
   const [account, setAccount] = useState({ ready: false, client: null, user: null });
   const [authError, setAuthError] = useState('');
   const [preview, setPreview] = useState(false);
+  const [browseIntent, setBrowseIntent] = useState(null);
 
   useEffect(() => {
     const client = getSupabase();
@@ -517,8 +596,12 @@ export default function Home() {
               <span className="route-label"><i />Seattle</span>
             </div>
           </section>
-          {!account.ready ? <p role="status">Loading sign-in…</p> : account.client ? <AccountForm client={account.client} /> :
+          {!account.ready ? <p role="status">Loading sign-in…</p> : account.client ? <AccountForm client={account.client} intent={browseIntent} /> :
             <p className="panel" role="status">Connect Supabase to enable accounts and ride listings.</p>}
+          {account.client && <PublicRideBoard client={account.client} onAction={(intent) => {
+            setBrowseIntent(intent);
+            focusRideAccess();
+          }} />}
           {preview && <DemoPreview onClose={() => setPreview(false)} />}
         </main>
       )}
