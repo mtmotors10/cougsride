@@ -74,9 +74,9 @@ function AccountForm({ client, intent }) {
 function RideForm({ editing, destination, submit, cancel, pending }) {
   const departure = editing ? localDateTime(editing.departure_at) : '';
   return (
-    <section className="panel" aria-labelledby="ride-form-title">
+    <section className="panel offer-panel" aria-labelledby="ride-form-title">
       <h2 id="ride-form-title">{editing ? 'Edit ride' : 'Post a ride'}</h2>
-      <p className="muted">Use a public pickup spot. Departure is shown in your local time.</p>
+      <p className="muted">Use a recognizable public pickup spot, like the CUB or the WSU Visitor Center. Departure times use your local time.</p>
       <form className="ride-form" onSubmit={submit}>
         <label>Pickup location<input name="origin" placeholder="WSU Visitor Center" defaultValue={editing?.origin} maxLength={100} required /></label>
         <label>Destination<input name="destination" placeholder="Spokane Airport" defaultValue={editing?.destination ?? destination} list="nearby-destinations" maxLength={100} required /></label>
@@ -87,6 +87,10 @@ function RideForm({ editing, destination, submit, cancel, pending }) {
         <label>Seats offered<input name="seats" type="number" min="1" max="8" defaultValue={editing?.seats ?? 1} required /></label>
         <label>Suggested gas contribution per passenger (USD)<input name="contribution" type="number" min="0" max="100" step="0.01"
           defaultValue={editing ? (editing.contribution_cents / 100).toFixed(2) : '0.00'} required /></label>
+        {!editing && <label>Repeat weekly<select name="occurrences" defaultValue="1">
+          <option value="1">One trip</option><option value="2">2 weekly departures</option>
+          <option value="3">3 weekly departures</option><option value="4">4 weekly departures</option>
+        </select><small>Each departure has its own seats and requests.</small></label>}
         <div className="button-row form-actions">
           <button className="primary" type="submit" disabled={pending}>{pending ? 'Saving…' : editing ? 'Save changes' : 'Post ride'}</button>
           <button type="button" className="secondary" disabled={pending} onClick={cancel}>Cancel</button>
@@ -117,7 +121,7 @@ function RideCard({ ride, openSeats, highlighted, driver, children }) {
 }
 
 const emptyMessage = 'No rides found for this route yet. Check back later!';
-const blankCriteria = { origin: '', destination: '', date: '' };
+const blankCriteria = { origin: '', destination: '', date: '', kind: '', maxPrice: '', minSeats: '' };
 const popularRoutes = [
   { label: 'Spokane', destination: 'Spokane' },
   { label: 'Seattle', destination: 'Seattle' },
@@ -133,19 +137,42 @@ function matchesPlace(value, query) {
   return place.includes(term);
 }
 
-function SearchForm({ criteria, onSubmit }) {
-  return <form action="/find" className="panel route-search" onSubmit={onSubmit}>
-    <label>From<input name="from" placeholder="Pullman, WA" defaultValue={criteria.origin} /></label>
-    <label>To<input name="to" placeholder="Where are you headed?" defaultValue={criteria.destination} /></label>
+function matchesRide(ride, criteria, seats) {
+  const local = /pullman|wsu campus|moscow|walmart|safeway|\bcub\b/i.test(ride.destination);
+  return matchesPlace(ride.origin, criteria.origin)
+    && matchesPlace(ride.destination, criteria.destination)
+    && (!criteria.date || localDateTime(ride.departure_at).startsWith(criteria.date))
+    && (!criteria.kind || (criteria.kind === 'local' ? local : !local))
+    && (!criteria.maxPrice || ride.contribution_cents <= Math.round(Number(criteria.maxPrice) * 100))
+    && (!criteria.minSeats || seats >= Number(criteria.minSeats));
+}
+
+function SearchForm({ criteria, onSubmit, onReset, advanced = false }) {
+  return <form action="/find" className={`panel route-search${advanced ? ' advanced-search' : ''}`} onSubmit={onSubmit}>
+    <label>From<input name="from" placeholder="Pullman, WA" defaultValue={criteria.origin} maxLength={100} /></label>
+    <label>To<input name="to" placeholder="Where are you headed?" defaultValue={criteria.destination} maxLength={100} /></label>
     <label>Departure date<input name="date" type="date" defaultValue={criteria.date} /></label>
-    <button className="primary" type="submit">Search Rides</button>
+    {advanced && <>
+      <label>Ride type<select name="kind" defaultValue={criteria.kind}>
+        <option value="">All trips</option><option value="local">Local and campus</option><option value="regional">Regional</option>
+      </select></label>
+      <label>Maximum gas share<input name="maxPrice" type="number" min="0" max="100" step="0.01"
+        placeholder="Any price" defaultValue={criteria.maxPrice} /></label>
+      <label>Minimum open seats<input name="minSeats" type="number" min="1" max="8"
+        placeholder="Any number" defaultValue={criteria.minSeats} /></label>
+    </>}
+    <div className="button-row search-actions">
+      <button className="primary" type="submit">Search Rides</button>
+      {advanced && <button type="button" className="secondary" onClick={onReset}>Reset filters</button>}
+    </div>
   </form>;
 }
 
 function readSearch(event) {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
-  return { origin: form.get('from'), destination: form.get('to'), date: form.get('date') };
+  return { origin: form.get('from'), destination: form.get('to'), date: form.get('date'),
+    kind: form.get('kind'), maxPrice: form.get('maxPrice'), minSeats: form.get('minSeats') };
 }
 
 function Landing() {
@@ -204,8 +231,7 @@ function PublicRideBoard({ client, onAction, criteria = blankCriteria, rideId })
   }, [client]);
 
   const matches = useMemo(() => rides.filter((ride) => rideId ? ride.id === rideId :
-    matchesPlace(ride.origin, filters.origin) && matchesPlace(ride.destination, filters.destination)
-    && (!filters.date || localDateTime(ride.departure_at).startsWith(filters.date))
+    matchesRide(ride, filters, ride.open_seats)
   ), [rides, filters, rideId]);
 
   return <section className="public-board" aria-labelledby="public-board-title">
@@ -215,7 +241,8 @@ function PublicRideBoard({ client, onAction, criteria = blankCriteria, rideId })
     </div>
     <p className="muted">Explore upcoming rides to popular destinations. Membership verification is required to request a seat or post a ride.</p>
     {!rideId && <>
-      <SearchForm criteria={filters} onSubmit={(event) => setFilters(readSearch(event))} />
+      <SearchForm advanced key={Object.values(filters).join('|')} criteria={filters} onReset={() => setFilters(blankCriteria)}
+        onSubmit={(event) => setFilters(readSearch(event))} />
       <div className="results-toolbar"><button className="secondary" type="button" aria-pressed={mapMode}
         onClick={() => setMapMode(!mapMode)}>Map view</button></div>
     </>}
@@ -336,13 +363,23 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
       seats: Number(form.get('seats')),
       contribution_cents: Math.round(Number(form.get('contribution')) * 100),
     };
+    const occurrences = Number(form.get('occurrences') ?? 1);
+    if (![1, 2, 3, 4].includes(occurrences)) {
+      setError('Choose between one and four departures.');
+      return;
+    }
+    const departures = Array.from({ length: occurrences }, (_, index) => {
+      const next = new Date(departure);
+      next.setDate(next.getDate() + index * 7);
+      return { ...details, departure_at: next.toISOString() };
+    });
     const operation = editing
       ? () => client.rpc('edit_ride', {
           ride: editing.id, new_origin: details.origin, new_destination: details.destination,
           new_departure: details.departure_at, new_seats: details.seats, new_contribution: details.contribution_cents, new_vehicle: details.vehicle,
         })
-      : () => client.from('rides').insert(details);
-    change(operation, editing ? 'Ride updated.' : 'Ride posted.', () => setShowForm(false));
+      : () => client.from('rides').insert(departures);
+    change(operation, editing ? 'Ride updated.' : occurrences === 1 ? 'Ride posted.' : `${occurrences} weekly departures posted.`, () => setShowForm(false));
   }
 
   const ownRequests = requests.filter((request) => request.passenger_id === user.id);
@@ -350,9 +387,7 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
   const found = useMemo(() => {
     const matching = rides.filter((ride) =>
       !ride.completed_at && Date.parse(ride.departure_at) > Date.now()
-      && matchesPlace(ride.origin, filter.origin)
-      && matchesPlace(ride.destination, filter.destination)
-      && (!filter.date || localDateTime(ride.departure_at).startsWith(filter.date))
+      && matchesRide(ride, filter, availability[ride.id])
       && (!openOnly || availability[ride.id] > 0)
     );
     if (sort === 'price') matching.sort((a, b) => a.contribution_cents - b.contribution_cents);
@@ -425,7 +460,8 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
                 {filter.destination && localDestinations.includes(filter.destination) &&
                   <button className="text-button" type="button" onClick={() => openForm(null, filter.destination)}>Offer a ride there</button>}
               </div>
-              <SearchForm key={Object.values(filter).join('|')} criteria={filter} onSubmit={(event) => setFilter(readSearch(event))} />
+              <SearchForm advanced key={Object.values(filter).join('|')} criteria={filter} onReset={() => { setFilter(blankCriteria); setOpenOnly(false); }}
+                onSubmit={(event) => setFilter(readSearch(event))} />
               <div className="results-toolbar">
                 <p className="results-count" role="status">{found.length} {found.length === 1 ? 'ride' : 'rides'} found</p>
                 <label className="inline-filter"><input type="checkbox" checked={openOnly}

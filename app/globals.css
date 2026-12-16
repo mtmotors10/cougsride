@@ -183,3 +183,14 @@ a.primary, a.secondary { display: inline-block; text-decoration: none; }
 @media (max-width: 420px) {
   .route-search { grid-template-columns: 1fr; }
 }
+.advanced-search { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.advanced-search .search-actions { grid-column: 1 / -1; }
+.search-actions { align-self: end; }
+.offer-panel { margin-bottom: 20px; }
+.offer-panel small { font-size: .77rem; font-weight: 400; color: var(--light-ink); }
+@media (max-width: 770px) { .advanced-search { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 420px) { .advanced-search { grid-template-columns: 1fr; } }
+.ride-card { box-shadow: 0 4px 16px #23131a09; }
+.ride-card dl { padding-top: 14px; border-top: 1px solid var(--line); }
+.ride-card .route strong { font-size: 1.26rem; letter-spacing: -.025em; }
+.ride-card > a { width: fit-content; color: var(--crimson); font-weight: 700; }
