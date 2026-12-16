@@ -11,3 +11,9 @@ Use Node.js 20.9 or newer. Install dependencies with `npm ci`. Apply [the databa
 Import the public repository in Vercel as a Next.js project and add the same two variables to the production deployment.
 
 Made for MIS325
+
+## Student access and reviews
+
+Apply [community.sql](supabase/community.sql) after the base schema. It adds vehicle details, the student-access queue, and ratings. The two pre-existing classroom demo accounts retain access for grading. Other users must sign up with a WSU address and request access. In Supabase, review the pending rows in `public.student_access`. Confirm email ownership through a message to the school address and independently confirm current enrollment before setting that row's status to `approved`. The app keeps pending and other unapproved accounts out of the ride board. An email domain alone does not prove enrollment.
+
+Drivers can mark a ride complete after its departure. Only the driver and each accepted passenger can then rate each other, once per accepted booking.

@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 const places = [
+  [/walmart/i, [46.71, -117.17]],
+  [/safeway/i, [46.72, -117.17]],
+  [/downtown pullman/i, [46.73, -117.18]],
+  [/wsu campus/i, [46.73, -117.15]],
   [/spokane.*airport|\bgeg\b/i, [47.62, -117.53]],
   [/\bseatac\b|seattle.*airport/i, [47.45, -122.31]],
   [/pullman.*airport|\bpuw\b/i, [46.74, -117.11]],

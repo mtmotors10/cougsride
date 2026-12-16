@@ -133,3 +133,5 @@ select {
   .ride-map { min-height: 260px; }
 }
 .highlighted-ride { border-color: var(--crimson); box-shadow: inset 0 0 0 1px var(--crimson); }
+.nearby { margin-block: 14px; }
+.rating-form { align-items: end; }

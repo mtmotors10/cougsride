@@ -5,6 +5,8 @@ import RideMap from './ride-map';
 import { getSupabase } from './supabase';
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const localDestinations = ['Walmart Supercenter (Pullman)', 'WSU Campus', 'Downtown Pullman', 'Safeway (Pullman)', 'Pullman-Moscow Regional Airport'];
+const schoolEmail = /^[^@\s]+@wsu\.edu$/i;
 const dateTime = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
 
 function displayPrice(cents) {
@@ -25,6 +27,10 @@ function AccountForm({ client }) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const credentials = { email: fields.get('email').trim(), password: fields.get('password') };
+    if (register && !schoolEmail.test(credentials.email)) {
+      setError('Use your @wsu.edu email to register.');
+      return;
+    }
     setPending(true);
     setError('');
     try {
@@ -45,7 +51,7 @@ function AccountForm({ client }) {
       <h2>{register ? 'Create an account' : 'Sign in'}</h2>
       <form className="form-stack" onSubmit={submit}>
         {register && <label>Name<input name="name" autoComplete="name" maxLength={70} required /></label>}
-        <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+        <label>{register ? 'WSU email' : 'Email'}<input name="email" type="email" autoComplete="email" required /></label>
         <label>Password<input name="password" type="password" minLength={register ? 8 : undefined}
           autoComplete={register ? 'new-password' : 'current-password'} required /></label>
         <button className="primary" type="submit" disabled={pending}>
@@ -61,14 +67,16 @@ function AccountForm({ client }) {
   );
 }
 
-function RideForm({ editing, submit, cancel, pending }) {
+function RideForm({ editing, destination, submit, cancel, pending }) {
   return (
     <section className="panel" aria-labelledby="ride-form-title">
       <h2 id="ride-form-title">{editing ? 'Edit ride' : 'Post a ride'}</h2>
       <p className="muted">Use a public pickup spot. Departure is shown in your local time.</p>
       <form className="ride-form" onSubmit={submit}>
         <label>Pickup location<input name="origin" placeholder="WSU Visitor Center" defaultValue={editing?.origin} maxLength={100} required /></label>
-        <label>Destination<input name="destination" placeholder="Spokane Airport" defaultValue={editing?.destination} maxLength={100} required /></label>
+        <label>Destination<input name="destination" placeholder="Spokane Airport" defaultValue={editing?.destination ?? destination} list="nearby-destinations" maxLength={100} required /></label>
+        <datalist id="nearby-destinations">{localDestinations.map((place) => <option key={place} value={place} />)}</datalist>
+        <label>Vehicle<input name="vehicle" placeholder="Blue Toyota Corolla" defaultValue={editing?.vehicle ?? ''} maxLength={80} required /></label>
         <label>Departure<input name="departure" type="datetime-local" defaultValue={editing ? localDateTime(editing.departure_at) : ''} required /></label>
         <label>Seats offered<input name="seats" type="number" min="1" max="8" defaultValue={editing?.seats ?? 1} required /></label>
         <label>Suggested gas share (USD)<input name="contribution" type="number" min="0" max="100" step="0.01"
@@ -82,7 +90,28 @@ function RideForm({ editing, submit, cancel, pending }) {
   );
 }
 
-function RideCard({ ride, openSeats, highlighted, children }) {
+function Reputation({ profile }) {
+  if (!profile) return null;
+  return <span>{profile.display_name} · {profile.rating_count
+    ? `★ ${profile.average_stars}/5 (${profile.rating_count} ${profile.rating_count === 1 ? 'rating' : 'ratings'})`
+    : 'New rider'}</span>;
+}
+
+function RatingForm({ submitted, label, pending, submit }) {
+  const [score, setScore] = useState('5');
+  if (submitted) return <p className="muted">Your rating: {submitted.stars}/5</p>;
+  return <form className="button-row rating-form" onSubmit={(event) => {
+    event.preventDefault();
+    submit(Number(score));
+  }}>
+    <label>{label}<select value={score} onChange={(event) => setScore(event.target.value)}>
+      {[5, 4, 3, 2, 1].map((stars) => <option key={stars} value={stars}>{stars} / 5</option>)}
+    </select></label>
+    <button className="secondary" type="submit" disabled={pending}>Submit rating</button>
+  </form>;
+}
+
+function RideCard({ ride, openSeats, highlighted, driver, children }) {
   return (
     <article className={highlighted ? "panel ride-card highlighted-ride" : "panel ride-card"}>
       <div className="route">
@@ -93,6 +122,8 @@ function RideCard({ ride, openSeats, highlighted, children }) {
         <div><dt>Departure</dt><dd>{dateTime.format(new Date(ride.departure_at))}</dd></div>
         <div><dt>Open seats</dt><dd>{openSeats ?? '—'}</dd></div>
         <div><dt>Gas share</dt><dd>{displayPrice(ride.contribution_cents)}</dd></div>
+        <div><dt>Vehicle</dt><dd>{ride.vehicle ?? 'Not listed'}</dd></div>
+        {driver && <div><dt>Driver</dt><dd><Reputation profile={driver} /></dd></div>}
       </dl>
       {children}
     </article>
@@ -102,6 +133,8 @@ function RideCard({ ride, openSeats, highlighted, children }) {
 const sampleTrips = [
   { id: 'spokane', origin: 'WSU Visitor Center', destination: 'Spokane Airport', seats: 2, contribution_cents: 1000 },
   { id: 'seattle', origin: 'WSU Visitor Center', destination: 'Seattle', seats: 3, contribution_cents: 2200 },
+  { id: 'walmart', origin: 'WSU Visitor Center', destination: 'Walmart Supercenter (Pullman)', seats: 2, contribution_cents: 300 },
+  { id: 'campus', origin: 'Downtown Pullman', destination: 'WSU Campus', seats: 1, contribution_cents: 0 },
   { id: 'moscow', origin: 'WSU Visitor Center', destination: 'Moscow', seats: 1, contribution_cents: 0 },
 ];
 
@@ -142,6 +175,9 @@ function RideWorkspace({ client, user }) {
   const [availability, setAvailability] = useState({});
   const [filter, setFilter] = useState({ destination: '', date: '' });
   const [editing, setEditing] = useState(null);
+  const [destination, setDestination] = useState('');
+  const [profiles, setProfiles] = useState({});
+  const [ratings, setRatings] = useState({});
   const [mapMode, setMapMode] = useState(false);
   const [selectedRide, setSelectedRide] = useState(null);
   const [sort, setSort] = useState('departure');
@@ -153,14 +189,18 @@ function RideWorkspace({ client, user }) {
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    const [listed, bookings, seats] = await Promise.all([
+    const [listed, bookings, seats, people, reviews] = await Promise.all([
       client.from('rides').select('*').order('departure_at').order('id'),
       client.from('ride_requests').select('*').order('created_at'),
       client.rpc('ride_availability'),
+      client.rpc('rider_profiles'),
+      client.from('ride_ratings').select('booking_id, stars'),
     ]);
-    if (listed.error || bookings.error || seats.error) throw new Error('Could not load rides. Refresh to try again.');
+    if (listed.error || bookings.error || seats.error || people.error || reviews.error) throw new Error('Could not load rides. Refresh to try again.');
     setRides(listed.data);
     setRequests(bookings.data);
+    setProfiles(Object.fromEntries(people.data.map((profile) => [profile.user_id, profile])));
+    setRatings(Object.fromEntries(reviews.data.map((review) => [review.booking_id, review])));
     setAvailability(Object.fromEntries(seats.data.map((row) => [row.ride_id, row.open_seats])));
   }, [client]);
 
@@ -176,7 +216,7 @@ function RideWorkspace({ client, user }) {
     try {
       const result = await operation();
       if (result.error) throw new Error(result.error.code === '23505'
-        ? 'You already requested a seat on this ride.' : result.error.message);
+        ? 'You already submitted this request or rating.' : result.error.message);
       after?.();
       setMessage(success);
       await load();
@@ -187,8 +227,9 @@ function RideWorkspace({ client, user }) {
     }
   }
 
-  function openForm(ride = null) {
+  function openForm(ride = null, place = '') {
     setEditing(ride);
+    setDestination(place);
     setShowForm(true);
     setView('My rides');
     setError('');
@@ -206,6 +247,7 @@ function RideWorkspace({ client, user }) {
     const details = {
       origin: form.get('origin').trim(),
       destination: form.get('destination').trim(),
+      vehicle: form.get('vehicle').trim(),
       departure_at: departure.toISOString(),
       seats: Number(form.get('seats')),
       contribution_cents: Math.round(Number(form.get('contribution')) * 100),
@@ -213,7 +255,7 @@ function RideWorkspace({ client, user }) {
     const operation = editing
       ? () => client.rpc('edit_ride', {
           ride: editing.id, new_origin: details.origin, new_destination: details.destination,
-          new_departure: details.departure_at, new_seats: details.seats, new_contribution: details.contribution_cents,
+          new_departure: details.departure_at, new_seats: details.seats, new_contribution: details.contribution_cents, new_vehicle: details.vehicle,
         })
       : () => client.from('rides').insert(details);
     change(operation, editing ? 'Ride updated.' : 'Ride posted.', () => setShowForm(false));
@@ -223,7 +265,7 @@ function RideWorkspace({ client, user }) {
   const rideById = new Map(rides.map((ride) => [ride.id, ride]));
   const found = useMemo(() => {
     const matching = rides.filter((ride) =>
-      Date.parse(ride.departure_at) > Date.now()
+      !ride.completed_at && Date.parse(ride.departure_at) > Date.now()
       && ride.destination.toLowerCase().includes(filter.destination.trim().toLowerCase())
       && (!filter.date || localDateTime(ride.departure_at).startsWith(filter.date))
       && (!openOnly || availability[ride.id] > 0)
@@ -234,11 +276,18 @@ function RideWorkspace({ client, user }) {
   }, [rides, filter, openOnly, sort, availability]);
   const ownRides = rides.filter((ride) => ride.driver_id === user.id);
 
+  function rate(booking, score) {
+    change(() => client.rpc('rate_rider', { booking, score }), 'Rating submitted.');
+  }
+
   return (
     <main id="main" className="workspace wrap">
       <div className="workspace-heading">
         <div><p className="eyebrow">WSU carpooling</p><h1>{view}</h1></div>
-        <button className="primary" type="button" disabled={pending} onClick={() => openForm()}>Post a ride</button>
+        <div className="button-row">
+          <Reputation profile={profiles[user.id]} />
+          <button className="primary" type="button" disabled={pending} onClick={() => openForm()}>Post a ride</button>
+        </div>
       </div>
       <nav className="view-nav" aria-label="Ride workspace">
         {['Find rides', 'My rides', 'My requests'].map((name) => (
@@ -257,6 +306,16 @@ function RideWorkspace({ client, user }) {
         <>
           {view === 'Find rides' && (
             <>
+              <div className="button-row nearby" aria-label="Nearby destinations">
+                <strong>Nearby:</strong>
+                {localDestinations.slice(0, 4).map((place) => (
+                  <button className="secondary" key={place} type="button"
+                    aria-pressed={filter.destination === place}
+                    onClick={() => setFilter({ ...filter, destination: place === filter.destination ? '' : place })}>{place}</button>
+                ))}
+                {filter.destination && localDestinations.includes(filter.destination) &&
+                  <button className="text-button" type="button" onClick={() => openForm(null, filter.destination)}>Offer a ride there</button>}
+              </div>
               <div className="panel filters">
                 <label>Destination<input placeholder="Try Spokane or Seattle" value={filter.destination}
                   onChange={(event) => setFilter({ ...filter, destination: event.target.value })} /></label>
@@ -293,7 +352,7 @@ function RideWorkspace({ client, user }) {
               <div className="ride-list">
                 {found.map((ride) => {
                   const booking = ownRequests.find((request) => request.ride_id === ride.id);
-                  return <RideCard key={ride.id} ride={ride} openSeats={availability[ride.id]}
+                  return <RideCard key={ride.id} ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}
                     highlighted={mapMode && selectedRide === ride.id}>
                     {ride.driver_id === user.id ? <span className="status">Your listing</span>
                       : booking ? <span className="status">{booking.status}</span>
@@ -309,26 +368,31 @@ function RideWorkspace({ client, user }) {
           )}
           {view === 'My rides' && (
             <>
-              {showForm && <RideForm key={editing?.id ?? 'new'} editing={editing} submit={submitRide}
+              {showForm && <RideForm key={editing?.id ?? destination} editing={editing} destination={destination} submit={submitRide}
                 cancel={() => setShowForm(false)} pending={pending} />}
               {!ownRides.length && !showForm && <p className="empty">You haven’t posted any rides yet.</p>}
               <div className="ride-list">
                 {ownRides.map((ride) => (
-                  <RideCard key={ride.id} ride={ride} openSeats={availability[ride.id]}>
-                    <div className="button-row">
+                  <RideCard key={ride.id} ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}>
+                    {ride.completed_at ? <span className="status">Completed</span> : <div className="button-row">
                       <button type="button" className="secondary" disabled={pending} onClick={() => openForm(ride)}>Edit</button>
+                      {Date.parse(ride.departure_at) <= Date.now() && <button type="button" className="secondary" disabled={pending}
+                        onClick={() => change(() => client.rpc('complete_ride', { ride: ride.id }), 'Ride marked completed.')}>Mark completed</button>}
                       <button type="button" className="text-button" disabled={pending} onClick={() => {
                         if (window.confirm('Delete this ride and its seat requests?')) {
                           change(() => client.from('rides').delete().eq('id', ride.id), 'Ride deleted.', () => setShowForm(false));
                         }
                       }}>Delete</button>
-                    </div>
+                    </div>}
                     <ul className="requests">
                       {requests.filter((request) => request.ride_id === ride.id).map((request) => (
                         <li key={request.id}>
+                          <Reputation profile={profiles[request.passenger_id]} />
                           <span>Seat request · {dateTime.format(new Date(request.created_at))}</span>
                           <span className="status">{request.status}</span>
-                          {request.status === 'pending' && <div className="button-row">
+                          {request.status === 'accepted' && ride.completed_at && <RatingForm label="Rate passenger"
+                            submitted={ratings[request.id]} pending={pending} submit={(score) => rate(request.id, score)} />}
+                          {request.status === 'pending' && !ride.completed_at && <div className="button-row">
                             <button type="button" className="secondary" disabled={pending || !availability[ride.id]}
                               onClick={() => change(() => client.rpc('decide_request', { request: request.id, decision: 'accepted' }), 'Request accepted.')}>Accept</button>
                             <button type="button" className="text-button" disabled={pending}
@@ -347,8 +411,10 @@ function RideWorkspace({ client, user }) {
               {!ownRequests.length && <p className="empty">Your seat requests will appear here.</p>}
               {ownRequests.map((request) => {
                 const ride = rideById.get(request.ride_id);
-                return ride && <RideCard key={request.id} ride={ride} openSeats={availability[ride.id]}>
+                return ride && <RideCard key={request.id} ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}>
                   <span className="status">{request.status}</span>
+                  {request.status === 'accepted' && ride.completed_at && <RatingForm label="Rate driver"
+                    submitted={ratings[request.id]} pending={pending} submit={(score) => rate(request.id, score)} />}
                 </RideCard>;
               })}
             </div>
@@ -357,6 +423,51 @@ function RideWorkspace({ client, user }) {
       )}
     </main>
   );
+}
+
+function StudentGate({ client, user }) {
+  const [status, setStatus] = useState(null);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  const check = useCallback(async () => {
+    const [access, request] = await Promise.all([
+      client.rpc('has_ride_access'),
+      client.from('student_access').select('status').eq('user_id', user.id).maybeSingle(),
+    ]);
+    if (access.error || request.error) {
+      setError('Could not check student access. Try again.');
+      setStatus('unavailable');
+    } else {
+      setStatus(access.data ? 'approved' : request.data?.status === 'pending' ? 'pending' : 'unverified');
+    }
+  }, [client, user.id]);
+
+  useEffect(() => { check(); }, [check]);
+
+  if (status === 'approved') return <RideWorkspace client={client} user={user} />;
+
+  return <main id="main" className="workspace wrap">
+    <section className="panel">
+      <h1>Student verification</h1>
+      {status === null ? <p role="status">Checking your access…</p> :
+        status === 'pending' ? <p>Your request is pending. The CougsRide organizer must confirm your WSU email ownership and current student status.</p> :
+        <p>Sign in with your @wsu.edu email and submit a request for the CougsRide organizer to review.</p>}
+      {error && <p className="feedback error" role="alert">{error}</p>}
+      <div className="button-row nearby">
+        {status === 'unverified' && schoolEmail.test(user.email ?? '') && <button className="primary" type="button"
+          disabled={pending} onClick={async () => {
+            setPending(true);
+            setError('');
+            const result = await client.rpc('request_student_access');
+            if (result.error) setError(result.error.message);
+            else await check();
+            setPending(false);
+          }}>Request student verification</button>}
+        <button className="secondary" type="button" disabled={pending} onClick={check}>Check status</button>
+      </div>
+    </section>
+  </main>;
 }
 
 export default function Home() {
@@ -391,7 +502,7 @@ export default function Home() {
         </div>
       </header>
       {authError && <p className="wrap feedback error" role="alert">{authError}</p>}
-      {account.user ? <RideWorkspace key={account.user.id} client={account.client} user={account.user} /> : (
+      {account.user ? <StudentGate key={account.user.id} client={account.client} user={account.user} /> : (
         <main id="main" className="landing wrap">
           <section className="hero">
             <p className="eyebrow">Washington State University</p>
