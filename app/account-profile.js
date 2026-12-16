@@ -102,7 +102,7 @@ export default function AccountProfile({ client, user, onSignOut }) {
         !activity ? <p role="status">Loading your activity…</p> :
         <dl className="activity-grid">
           <div><dt>Rides Offered</dt><dd>{activity.offered}</dd></div>
-          <div><dt>Rides Taken</dt><dd>{activity.taken}</dd><p>Confirmed passenger bookings</p></div>
+          <div><dt>Rides Taken</dt><dd>{activity.taken}</dd><p>Completed passenger trips</p></div>
           <div><dt>Upcoming Trips</dt><dd>{activity.upcoming.length}</dd></div>
           <div><dt>Pending Requests</dt><dd>{activity.pending}</dd></div>
         </dl>}
@@ -116,6 +116,7 @@ export default function AccountProfile({ client, user, onSignOut }) {
       {activity && <div className="profile-trips">
         <TripList title="Upcoming" trips={activity.upcoming} empty="No upcoming rides offered or confirmed." />
         <TripList title="Completed" trips={activity.completed} empty="No rides marked complete yet." />
+        {activity.departed.length > 0 && <TripList title="Departed, completion unconfirmed" trips={activity.departed} />}
       </div>}
       {loadError && <p className="muted">Trip history is unavailable right now.</p>}
     </section>
