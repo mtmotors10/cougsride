@@ -628,15 +628,26 @@ function StudentGate({ client, user, mode, criteria, rideId, initialTab }) {
 
   if (status === 'approved') return <RideWorkspace key={mode + (rideId ?? '') + (initialTab ?? '')} client={client} user={user} mode={mode} criteria={criteria} rideId={rideId} initialTab={initialTab} />;
 
+  if (mode === 'my-rides') return <main id="main" className="workspace wrap">
+    <h1>My Rides</h1>
+    <div className="panel detail-card">
+      {status === null ? <p role="status">Loading your rides…</p> :
+        error ? <p role="alert">{error}</p> :
+        <><p>Rides you post and seats you request will appear here.</p>
+          <div className="button-row nearby"><Link href="/find">Find a ride</Link><Link href="/offer">Offer a ride</Link></div></>}
+    </div>
+  </main>;
+
   return <main id="main" className="workspace wrap">
-    <PublicRideBoard client={client} criteria={criteria} rideId={rideId} onAction={(next) => {
+    {mode === 'offer' ? <h1>Offer a Ride</h1> : <PublicRideBoard client={client} criteria={criteria} rideId={rideId} onAction={(next) => {
       if (next === intent) gate.current?.focus();
       else setIntent(next);
-    }} />
+    }} />}
     {intent && <section className="panel verification-panel" ref={gate} tabIndex={-1}>
       <div className="demo-heading">
         <h2>{intent === 'post' ? 'Verify to post a ride' : 'Verify to request a seat'}</h2>
-        <button type="button" className="secondary" onClick={() => setIntent(null)}>Keep browsing</button>
+        {mode === 'offer' ? <Link className="secondary" href="/find">Browse rides</Link> :
+          <button type="button" className="secondary" onClick={() => setIntent(null)}>Keep browsing</button>}
       </div>
       {status === null ? <p role="status">Checking your access…</p> :
         status === 'pending' ? <p>Your request is pending. You can keep browsing while the organizer reviews it.</p> :
@@ -730,6 +741,8 @@ export default function CougsRide({ mode = 'home', criteria = blankCriteria, rid
       mode={mode} criteria={criteria} rideId={rideId} initialTab={initialTab} />;
   } else {
     content = <main id="main" className="workspace wrap">
+      {mode === 'offer' && <h1>Offer a Ride</h1>}
+      {mode === 'my-rides' && <h1>My Rides</h1>}
       {(mode === 'find' || mode === 'detail') && <PublicRideBoard client={account.client}
         criteria={criteria} rideId={rideId} onAction={openAccount} />}
       <div className="signin-wrap"><AccountForm client={account.client} intent={browseIntent} standalone={mode === 'sign-in'} /></div>
