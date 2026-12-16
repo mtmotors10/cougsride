@@ -7,5 +7,5 @@ export const metadata = {
 };
 
 export default function RootLayout({ children }) {
-  return <html lang="en"><body>{children}<footer>Made for MIS325</footer></body></html>;
+  return <html lang="en"><body>{children}<footer>Made for MIS325.</footer></body></html>;
 }

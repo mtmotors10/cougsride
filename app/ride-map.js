@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 const places = [
+  [/tri-cities|pasco|kennewick|richland/i, [46.23, -119.12]],
   [/walmart/i, [46.71, -117.17]],
   [/safeway/i, [46.72, -117.17]],
   [/downtown pullman/i, [46.73, -117.18]],

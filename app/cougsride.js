@@ -1,0 +1,693 @@
+'use client';
+
+import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import RideMap from './ride-map';
+import { getSupabase } from './supabase';
+
+const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const localDestinations = ['Walmart Supercenter (Pullman)', 'WSU Campus', 'Downtown Pullman', 'Safeway (Pullman)', 'Pullman-Moscow Regional Airport'];
+const schoolEmail = /^[^@\s]+@wsu\.edu$/i;
+const dateTime = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+
+function displayPrice(cents) {
+  return cents ? currency.format(cents / 100) : 'Free';
+}
+
+function localDateTime(value) {
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function AccountForm({ client, intent }) {
+  const [register, setRegister] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit(event) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const credentials = { email: fields.get('email').trim(), password: fields.get('password') };
+    if (register && !schoolEmail.test(credentials.email)) {
+      setError('Use your @wsu.edu email to register.');
+      return;
+    }
+    setPending(true);
+    setError('');
+    try {
+      const result = register
+        ? await client.auth.signUp({ ...credentials, options: { data: { display_name: fields.get('name').trim() } } })
+        : await client.auth.signInWithPassword(credentials);
+      if (result.error) setError(result.error.message);
+      else if (!result.data.session) setError('Account created. Check your email to finish signing in.');
+    } catch {
+      setError('Could not connect. Try again.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="panel account-panel" id="ride-access" tabIndex={-1}>
+      <h2>{register ? 'Create an account' : 'Sign in'}</h2>
+      {intent && <p className="muted">
+        {intent === 'post' ? 'Sign in and verify your WSU student access to post a ride.' : 'Sign in and verify your WSU student access to request a seat.'}
+      </p>}
+      <form className="form-stack" onSubmit={submit}>
+        {register && <label>Name<input name="name" autoComplete="name" maxLength={70} required /></label>}
+        <label>{register ? 'WSU email' : 'Email'}<input name="email" type="email" autoComplete="email" required /></label>
+        <label>Password<input name="password" type="password" minLength={register ? 8 : undefined}
+          autoComplete={register ? 'new-password' : 'current-password'} required /></label>
+        <button className="primary" type="submit" disabled={pending}>
+          {pending ? 'Please wait…' : register ? 'Create account' : 'Sign in'}
+        </button>
+        {error && <p role="alert" className="error">{error}</p>}
+      </form>
+      <button className="text-button" type="button" disabled={pending} onClick={() => {
+        setRegister(!register);
+        setError('');
+      }}>{register ? 'Use an existing account' : 'Create an account'}</button>
+    </section>
+  );
+}
+
+function RideForm({ editing, destination, submit, cancel, pending }) {
+  const departure = editing ? localDateTime(editing.departure_at) : '';
+  return (
+    <section className="panel" aria-labelledby="ride-form-title">
+      <h2 id="ride-form-title">{editing ? 'Edit ride' : 'Post a ride'}</h2>
+      <p className="muted">Use a public pickup spot. Departure is shown in your local time.</p>
+      <form className="ride-form" onSubmit={submit}>
+        <label>Pickup location<input name="origin" placeholder="WSU Visitor Center" defaultValue={editing?.origin} maxLength={100} required /></label>
+        <label>Destination<input name="destination" placeholder="Spokane Airport" defaultValue={editing?.destination ?? destination} list="nearby-destinations" maxLength={100} required /></label>
+        <datalist id="nearby-destinations">{localDestinations.map((place) => <option key={place} value={place} />)}</datalist>
+        <label>Vehicle<input name="vehicle" placeholder="Blue Toyota Corolla" defaultValue={editing?.vehicle ?? ''} maxLength={80} required /></label>
+        <label>Departure date<input name="departureDate" type="date" defaultValue={departure.slice(0, 10)} required /></label>
+        <label>Departure time<input name="departureTime" type="time" defaultValue={departure.slice(11)} required /></label>
+        <label>Seats offered<input name="seats" type="number" min="1" max="8" defaultValue={editing?.seats ?? 1} required /></label>
+        <label>Suggested gas contribution per passenger (USD)<input name="contribution" type="number" min="0" max="100" step="0.01"
+          defaultValue={editing ? (editing.contribution_cents / 100).toFixed(2) : '0.00'} required /></label>
+        <div className="button-row form-actions">
+          <button className="primary" type="submit" disabled={pending}>{pending ? 'Saving…' : editing ? 'Save changes' : 'Post ride'}</button>
+          <button type="button" className="secondary" disabled={pending} onClick={cancel}>Cancel</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function RideCard({ ride, openSeats, highlighted, driver, children }) {
+  return (
+    <article className={highlighted ? "panel ride-card highlighted-ride" : "panel ride-card"}>
+      {(ride.is_demo || driver?.is_demo || ride.origin.endsWith('(Demo)')) && <span className="status">Class demo ride</span>}
+      <div className="route">
+        <div><span>Pickup</span><strong>{ride.origin}</strong></div>
+        <div><span>Destination</span><strong>{ride.destination}</strong></div>
+      </div>
+      <dl>
+        <div><dt>Departure</dt><dd>{dateTime.format(new Date(ride.departure_at))}</dd></div>
+        <div><dt>Open seats</dt><dd>{openSeats ?? '—'}</dd></div>
+        <div><dt>Gas share</dt><dd>{displayPrice(ride.contribution_cents)}</dd></div>
+        {ride.vehicle !== undefined && <div><dt>Vehicle</dt><dd>{ride.vehicle ?? 'Not listed'}</dd></div>}
+        {driver && <div><dt>Driver</dt><dd>{driver.display_name}</dd></div>}
+      </dl>
+      {children}
+    </article>
+  );
+}
+
+const emptyMessage = 'No rides found for this route yet. Check back later!';
+const blankCriteria = { origin: '', destination: '', date: '' };
+const popularRoutes = [
+  { label: 'Spokane', destination: 'Spokane' },
+  { label: 'Seattle', destination: 'Seattle' },
+  { label: 'Tri-Cities', destination: 'Tri-Cities' },
+  { label: 'Moscow, ID', destination: 'Moscow' },
+];
+
+function matchesPlace(value, query) {
+  const term = query.trim().toLowerCase().replace(/, wa$/, '');
+  const place = value.toLowerCase();
+  if (term === 'tri-cities') return /tri-cities|pasco|richland|kennewick/.test(place);
+  if (term === 'pullman') return /pullman|\bwsu\b/.test(place);
+  return place.includes(term);
+}
+
+function SearchForm({ criteria, onSubmit }) {
+  return <form action="/find" className="panel route-search" onSubmit={onSubmit}>
+    <label>From<input name="from" placeholder="Pullman, WA" defaultValue={criteria.origin} /></label>
+    <label>To<input name="to" placeholder="Where are you headed?" defaultValue={criteria.destination} /></label>
+    <label>Departure date<input name="date" type="date" defaultValue={criteria.date} /></label>
+    <button className="primary" type="submit">Search Rides</button>
+  </form>;
+}
+
+function readSearch(event) {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  return { origin: form.get('from'), destination: form.get('to'), date: form.get('date') };
+}
+
+function Landing() {
+  return <div className="landing-content">
+    <section className="hero">
+      <p className="eyebrow">WSU student carpooling</p>
+      <h1>Going Somewhere?<br/>Ride with a Coug.</h1>
+      <p className="hero-copy">Find affordable rides, share travel costs, and connect with fellow WSU students heading your way.</p>
+      <div className="button-row hero-actions">
+        <Link className="primary" href="/find">Find a Ride</Link>
+        <Link className="secondary" href="/offer">Offer a Ride</Link>
+      </div>
+    </section>
+    <SearchForm criteria={{ ...blankCriteria, origin: 'Pullman, WA' }} />
+    <section className="landing-section" aria-labelledby="popular-title">
+      <h2 id="popular-title">Popular routes</h2>
+      <div className="popular-list">
+        {popularRoutes.map(({ label, destination }) => <Link className="panel popular-route"
+          href={{ pathname: '/find', query: { from: 'Pullman, WA', to: destination } }} key={destination}>
+          <span>From Pullman</span><strong>{label}</strong><span aria-hidden="true">↗</span>
+        </Link>)}
+      </div>
+    </section>
+    <section className="landing-section" aria-labelledby="how-title">
+      <h2 id="how-title">How it works</h2>
+      <ol className="how-list">
+        <li>Search for a ride or post your trip.</li>
+        <li>Request a seat and receive confirmation.</li>
+        <li>Coordinate directly with your driver and travel together.</li>
+      </ol>
+    </section>
+  </div>;
+}
+
+function PublicRideBoard({ client, onAction, criteria = blankCriteria, rideId }) {
+  const [rides, setRides] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [filters, setFilters] = useState(criteria);
+  const [mapMode, setMapMode] = useState(false);
+  const [selectedRide, setSelectedRide] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    client.rpc('browse_public_rides_v2').then(({ data, error: requestError }) => {
+      if (!active) return;
+      setRides(data ?? []);
+      setError(Boolean(requestError));
+      setLoading(false);
+    }).catch(() => {
+      if (!active) return;
+      setError(true);
+      setLoading(false);
+    });
+    return () => { active = false; };
+  }, [client]);
+
+  const matches = useMemo(() => rides.filter((ride) => rideId ? ride.id === rideId :
+    matchesPlace(ride.origin, filters.origin) && matchesPlace(ride.destination, filters.destination)
+    && (!filters.date || localDateTime(ride.departure_at).startsWith(filters.date))
+  ), [rides, filters, rideId]);
+
+  return <section className="public-board" aria-labelledby="public-board-title">
+    <div className="workspace-heading">
+      <div><p className="eyebrow">Open to browse</p><h2 id="public-board-title">{rideId ? 'Ride details' : 'Find a ride'}</h2></div>
+      <button type="button" className="primary" onClick={() => onAction('post')}>Post a ride</button>
+    </div>
+    <p className="muted">Explore upcoming rides to popular destinations. Membership verification is required to request a seat or post a ride.</p>
+    {!rideId && <>
+      <SearchForm criteria={filters} onSubmit={(event) => setFilters(readSearch(event))} />
+      <div className="results-toolbar"><button className="secondary" type="button" aria-pressed={mapMode}
+        onClick={() => setMapMode(!mapMode)}>Map view</button></div>
+    </>}
+    {loading ? <p role="status">Loading rides…</p> : error ? <p role="alert">Could not load upcoming rides. Try again after refreshing.</p> : (
+      <>
+        <p className="results-count" role="status">{matches.length} {matches.length === 1 ? 'ride' : 'rides'} found</p>
+        {mapMode && matches.length > 0 && <div className="panel map-panel">
+          <RideMap rides={matches} selected={selectedRide} onSelect={setSelectedRide} />
+          <div className="button-row map-choices" aria-label="Highlight a trip">
+            {matches.map((ride) => <button className="secondary" type="button" key={ride.id}
+              aria-pressed={selectedRide === ride.id} onClick={() => setSelectedRide(ride.id)}>{ride.destination}</button>)}
+          </div>
+        </div>}
+        <div className="ride-list">
+          {matches.map((ride) => <RideCard key={ride.id} ride={ride} openSeats={ride.open_seats}
+            highlighted={mapMode && selectedRide === ride.id}>
+            {!rideId && <Link href={`/rides/${ride.id}`}>View Details</Link>}
+            <button className="secondary" type="button" disabled={ride.open_seats < 1}
+              onClick={() => onAction('request')}>{ride.open_seats ? 'Request a Seat' : 'Ride full'}</button>
+          </RideCard>)}
+          {!matches.length && <p className="empty">{emptyMessage}</p>}
+        </div>
+      </>
+    )}
+  </section>;
+}
+
+function focusRideAccess() {
+  document.getElementById('ride-access')?.focus();
+}
+
+function ContactLink({ email, label }) {
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  return <a href={`mailto:${encodeURIComponent(email)}`}>{label}</a>;
+}
+
+function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId }) {
+  const [view, setView] = useState(mode === 'my-rides' || mode === 'offer' ? 'My rides' : 'Find rides');
+  const [rides, setRides] = useState([]);
+  const [requests, setRequests] = useState([]);
+  const [availability, setAvailability] = useState({});
+  const [filter, setFilter] = useState(criteria);
+  const [editing, setEditing] = useState(null);
+  const [destination, setDestination] = useState('');
+  const [profiles, setProfiles] = useState({});
+  const [contacts, setContacts] = useState({});
+  const [mapMode, setMapMode] = useState(false);
+  const [selectedRide, setSelectedRide] = useState(null);
+  const [sort, setSort] = useState('departure');
+  const [openOnly, setOpenOnly] = useState(false);
+  const [showForm, setShowForm] = useState(mode === 'offer');
+  const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    const [listed, bookings, seats, people, contactList] = await Promise.all([
+      client.from('rides').select('*').order('departure_at').order('id'),
+      client.from('ride_requests').select('*').order('created_at'),
+      client.rpc('ride_availability'),
+      client.rpc('rider_profiles'),
+      client.rpc('ride_contacts'),
+    ]);
+    if (listed.error || bookings.error || seats.error || people.error || contactList.error) throw new Error('Could not load rides. Refresh to try again.');
+    setRides(listed.data);
+    setRequests(bookings.data);
+    setContacts(Object.fromEntries(contactList.data.map((contact) => [contact.booking_id, contact.contact_email])));
+    setProfiles(Object.fromEntries(people.data.map((profile) => [profile.user_id, profile])));
+    setAvailability(Object.fromEntries(seats.data.map((row) => [row.ride_id, row.open_seats])));
+  }, [client]);
+
+  useEffect(() => {
+    load().catch((failure) => setError(failure.message)).finally(() => setLoading(false));
+  }, [load]);
+
+  async function change(operation, success, after) {
+    if (pending) return;
+    setPending(true);
+    setError('');
+    setMessage('');
+    try {
+      const result = await operation();
+      if (result.error) throw new Error(result.error.code === '23505'
+        ? 'You already submitted this request or rating.' : result.error.message);
+      after?.();
+      setMessage(success);
+      await load();
+    } catch (failure) {
+      setError(failure.message || 'Something went wrong. Try again.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function openForm(ride = null, place = '') {
+    setEditing(ride);
+    setDestination(place);
+    setShowForm(true);
+    setView('My rides');
+    setError('');
+    setMessage('');
+  }
+
+  function submitRide(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const departure = new Date(form.get('departureDate') + 'T' + form.get('departureTime'));
+    if (Number.isNaN(departure.getTime()) || departure <= new Date()) {
+      setError('Choose a future departure.');
+      return;
+    }
+    const details = {
+      origin: form.get('origin').trim(),
+      destination: form.get('destination').trim(),
+      vehicle: form.get('vehicle').trim(),
+      departure_at: departure.toISOString(),
+      seats: Number(form.get('seats')),
+      contribution_cents: Math.round(Number(form.get('contribution')) * 100),
+    };
+    const operation = editing
+      ? () => client.rpc('edit_ride', {
+          ride: editing.id, new_origin: details.origin, new_destination: details.destination,
+          new_departure: details.departure_at, new_seats: details.seats, new_contribution: details.contribution_cents, new_vehicle: details.vehicle,
+        })
+      : () => client.from('rides').insert(details);
+    change(operation, editing ? 'Ride updated.' : 'Ride posted.', () => setShowForm(false));
+  }
+
+  const ownRequests = requests.filter((request) => request.passenger_id === user.id);
+  const rideById = new Map(rides.map((ride) => [ride.id, ride]));
+  const found = useMemo(() => {
+    const matching = rides.filter((ride) =>
+      !ride.completed_at && Date.parse(ride.departure_at) > Date.now()
+      && matchesPlace(ride.origin, filter.origin)
+      && matchesPlace(ride.destination, filter.destination)
+      && (!filter.date || localDateTime(ride.departure_at).startsWith(filter.date))
+      && (!openOnly || availability[ride.id] > 0)
+    );
+    if (sort === 'price') matching.sort((a, b) => a.contribution_cents - b.contribution_cents);
+    if (sort === 'seats') matching.sort((a, b) => (availability[b.id] ?? 0) - (availability[a.id] ?? 0));
+    return matching;
+  }, [rides, filter, openOnly, sort, availability]);
+  const ownRides = rides.filter((ride) => ride.driver_id === user.id);
+
+  function requestSeat(ride) {
+    change(() => client.rpc('request_seat', { ride: ride.id }), 'Seat requested. The driver will review it.');
+  }
+
+  const upcoming = rides.filter((ride) => !ride.completed_at && Date.parse(ride.departure_at) > Date.now()
+    && (ride.driver_id === user.id || ownRequests.some((request) => request.ride_id === ride.id && request.status === 'accepted')));
+
+  if (rideId) {
+    const ride = rideById.get(rideId);
+    const booking = ownRequests.find((request) => request.ride_id === rideId);
+    return <main className="workspace wrap" id="main">
+      <Link href="/find">← Find a Ride</Link>
+      <h1>Ride details</h1>
+      {message && <p className="feedback" role="status">{message}</p>}
+      {error && <p className="feedback error" role="alert">{error}</p>}
+      {loading ? <p role="status">Loading ride…</p> : ride ?
+        <div className="detail-card"><RideCard ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}>
+          {ride.driver_id === user.id ? <Link href="/my-rides">Manage this ride</Link>
+            : booking ? <div className="button-row"><span className="status">{booking.status === 'accepted' ? 'Confirmed' : booking.status}</span>
+                <ContactLink email={contacts[booking.id]} label="Email driver" /></div>
+            : <button className="primary" type="button"
+                disabled={pending || !availability[ride.id] || ride.completed_at || Date.parse(ride.departure_at) <= Date.now()}
+                onClick={() => requestSeat(ride)}>Request a Seat</button>}
+        </RideCard></div> : <p>{emptyMessage}</p>}
+    </main>;
+  }
+
+  return (
+    <main id="main" className="workspace wrap">
+      <div className="workspace-heading">
+        <div><p className="eyebrow">WSU carpooling</p><h1>{mode === 'offer' && showForm ? 'Offer a Ride' : view === 'Find rides' ? 'Find a Ride' : 'My Rides'}</h1></div>
+        <div className="button-row">
+          {profiles[user.id]?.display_name && <span>{profiles[user.id].display_name}</span>}
+          {mode === 'find' ? <Link className="primary" href="/offer">Offer a Ride</Link> :
+            <button className="primary" type="button" disabled={pending} onClick={() => openForm()}>Post a ride</button>}
+        </div>
+      </div>
+      <nav className="view-nav" aria-label="Ride workspace">
+        {(mode === 'find' ? ['Find rides'] : ['My rides', 'My requests', 'Upcoming rides']).map((name) => (
+          <button key={name} type="button" aria-pressed={view === name} onClick={() => {
+            setView(name);
+            setShowForm(false);
+            setMessage('');
+            setError('');
+            load().catch((failure) => setError(failure.message));
+          }}>{({'My rides': 'My Posted Rides', 'My requests': 'My Seat Requests', 'Upcoming rides': 'Upcoming Rides'})[name] ?? name}</button>
+        ))}
+      </nav>
+      {message && <p className="feedback" role="status">{message}</p>}
+      {error && <p className="feedback error" role="alert">{error}</p>}
+      {loading ? <p role="status">Loading rides…</p> : (
+        <>
+          {view === 'Find rides' && (
+            <>
+              <div className="button-row nearby" aria-label="Nearby destinations">
+                <strong>Nearby:</strong>
+                {localDestinations.slice(0, 4).map((place) => (
+                  <button className="secondary" key={place} type="button"
+                    aria-pressed={filter.destination === place}
+                    onClick={() => setFilter({ ...filter, destination: place === filter.destination ? '' : place })}>{place}</button>
+                ))}
+                {filter.destination && localDestinations.includes(filter.destination) &&
+                  <button className="text-button" type="button" onClick={() => openForm(null, filter.destination)}>Offer a ride there</button>}
+              </div>
+              <SearchForm key={Object.values(filter).join('|')} criteria={filter} onSubmit={(event) => setFilter(readSearch(event))} />
+              <div className="results-toolbar">
+                <p className="results-count" role="status">{found.length} {found.length === 1 ? 'ride' : 'rides'} found</p>
+                <label className="inline-filter"><input type="checkbox" checked={openOnly}
+                  onChange={(event) => setOpenOnly(event.target.checked)} /> Open seats only</label>
+                <label className="inline-filter">Sort by <select value={sort} onChange={(event) => setSort(event.target.value)}>
+                  <option value="departure">Soonest departure</option>
+                  <option value="price">Lowest gas share</option>
+                  <option value="seats">Most open seats</option>
+                </select></label>
+                <button className="secondary" type="button" aria-pressed={mapMode}
+                  onClick={() => setMapMode(!mapMode)}>Map view</button>
+              </div>
+              {mapMode && found.length > 0 && (
+                <div className="panel map-panel">
+                  <RideMap rides={found} selected={selectedRide} onSelect={setSelectedRide} />
+                  <div className="button-row map-choices" aria-label="Highlight a trip">
+                    {found.map((ride) => <button className="secondary" type="button" key={ride.id}
+                      aria-pressed={selectedRide === ride.id} onClick={() => setSelectedRide(ride.id)}>
+                      {ride.destination}
+                    </button>)}
+                  </div>
+                </div>
+              )}
+              <div className="ride-list">
+                {found.map((ride) => {
+                  const booking = ownRequests.find((request) => request.ride_id === ride.id);
+                  return <RideCard key={ride.id} ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}
+                    highlighted={mapMode && selectedRide === ride.id}>
+                    <Link href={`/rides/${ride.id}`}>View Details</Link>
+                    {ride.driver_id === user.id ? <span className="status">Your listing</span>
+                      : booking ? <span className="status">{booking.status === 'accepted' ? 'Confirmed' : booking.status}</span>
+                      : <button type="button" className="secondary" disabled={pending || !availability[ride.id]}
+                          onClick={() => requestSeat(ride)}>
+                          {availability[ride.id] ? 'Request a Seat' : 'Ride full'}
+                        </button>}
+                  </RideCard>;
+                })}
+              </div>
+              {!found.length && <p className="empty">{emptyMessage}</p>}
+            </>
+          )}
+          {view === 'My rides' && (
+            <>
+              {showForm && <RideForm key={editing?.id ?? destination} editing={editing} destination={destination} submit={submitRide}
+                cancel={() => setShowForm(false)} pending={pending} />}
+              {!ownRides.length && !showForm && <p className="empty">You haven’t posted any rides yet.</p>}
+              <div className="ride-list">
+                {ownRides.map((ride) => (
+                  <RideCard key={ride.id} ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}>
+                    {ride.completed_at ? <span className="status">Completed</span> : <div className="button-row">
+                      <button type="button" className="secondary" disabled={pending} onClick={() => openForm(ride)}>Edit</button>
+                      {Date.parse(ride.departure_at) <= Date.now() && <button type="button" className="secondary" disabled={pending}
+                        onClick={() => change(() => client.rpc('complete_ride', { ride: ride.id }), 'Ride marked completed.')}>Mark completed</button>}
+                      <button type="button" className="text-button" disabled={pending} onClick={() => {
+                        if (window.confirm('Delete this ride and its seat requests?')) {
+                          change(() => client.from('rides').delete().eq('id', ride.id), 'Ride deleted.', () => setShowForm(false));
+                        }
+                      }}>Delete</button>
+                    </div>}
+                    <ul className="requests">
+                      {requests.filter((request) => request.ride_id === ride.id).map((request) => (
+                        <li key={request.id}>
+                          {profiles[request.passenger_id]?.display_name && <strong>{profiles[request.passenger_id].display_name}</strong>}
+                          <span>Seat request · {dateTime.format(new Date(request.created_at))}</span>
+                          <span className="status">{request.status === 'accepted' ? 'Confirmed' : request.status}</span>
+
+
+                          <ContactLink email={contacts[request.id]} label="Email passenger" />
+                          {request.status === 'pending' && !ride.completed_at && <div className="button-row">
+                            <button type="button" className="secondary" disabled={pending || !availability[ride.id]}
+                              onClick={() => change(() => client.rpc('decide_request', { request: request.id, decision: 'accepted' }), 'Request accepted.')}>Accept</button>
+                            <button type="button" className="text-button" disabled={pending}
+                              onClick={() => change(() => client.rpc('decide_request', { request: request.id, decision: 'declined' }), 'Request declined.')}>Decline</button>
+                          </div>}
+                        </li>
+                      ))}
+                    </ul>
+                  </RideCard>
+                ))}
+              </div>
+            </>
+          )}
+          {view === 'Upcoming rides' && <div className="ride-list">
+            {!upcoming.length && <p className="empty">No upcoming confirmed rides.</p>}
+            {upcoming.map((ride) => <RideCard ride={ride} key={ride.id} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}>
+              <span className="status">{ride.driver_id === user.id ? 'Driving' : 'Confirmed passenger'}</span>
+              <Link href={`/rides/${ride.id}`}>View Details</Link>
+            </RideCard>)}
+          </div>}
+          {view === 'My requests' && (
+            <div className="ride-list">
+              {!ownRequests.length && <p className="empty">Your seat requests will appear here.</p>}
+              {ownRequests.map((request) => {
+                const ride = rideById.get(request.ride_id);
+                return ride && <RideCard key={request.id} ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}>
+                  <span className="status">{request.status === 'accepted' ? 'Confirmed' : request.status}</span>
+                  <ContactLink email={contacts[request.id]} label="Email driver" />
+                  {request.status === 'pending' && <button type="button" className="secondary" disabled={pending}
+                    onClick={() => change(() => client.rpc('cancel_seat_request', { booking: request.id }), 'Request canceled.')}>Cancel request</button>}
+
+                </RideCard>;
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </main>
+  );
+}
+
+function StudentGate({ client, user, mode, criteria, rideId }) {
+  const [status, setStatus] = useState(null);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+  const [intent, setIntent] = useState(mode === 'offer' ? 'post' : null);
+  const gate = useRef(null);
+
+  const check = useCallback(async () => {
+    const [access, request] = await Promise.all([
+      client.rpc('has_ride_access'),
+      client.from('student_access').select('status').eq('user_id', user.id).maybeSingle(),
+    ]);
+    if (access.error || request.error) {
+      setError('Could not check student access. Try again.');
+      setStatus('unavailable');
+    } else {
+      setStatus(access.data ? 'approved' : request.data?.status === 'pending' ? 'pending' : 'unverified');
+    }
+  }, [client, user.id]);
+
+  useEffect(() => { check(); }, [check]);
+  useEffect(() => { if (intent) gate.current?.focus(); }, [intent]);
+
+  if (status === 'approved') return <RideWorkspace key={mode + (rideId ?? '')} client={client} user={user} mode={mode} criteria={criteria} rideId={rideId} />;
+
+  return <main id="main" className="workspace wrap">
+    <PublicRideBoard client={client} criteria={criteria} rideId={rideId} onAction={(next) => {
+      if (next === intent) gate.current?.focus();
+      else setIntent(next);
+    }} />
+    {intent && <section className="panel verification-panel" ref={gate} tabIndex={-1}>
+      <div className="demo-heading">
+        <h2>{intent === 'post' ? 'Verify to post a ride' : 'Verify to request a seat'}</h2>
+        <button type="button" className="secondary" onClick={() => setIntent(null)}>Keep browsing</button>
+      </div>
+      {status === null ? <p role="status">Checking your access…</p> :
+        status === 'pending' ? <p>Your request is pending. You can keep browsing while the organizer reviews it.</p> :
+        <p>Sign in with your @wsu.edu email to request student verification. A CougsRide organizer reviews requests.</p>}
+      {error && <p className="feedback error" role="alert">{error}</p>}
+      <div className="button-row nearby">
+        {status === 'unverified' && schoolEmail.test(user.email ?? '') && <button className="primary" type="button"
+          disabled={pending} onClick={async () => {
+            setPending(true);
+            setError('');
+            const result = await client.rpc('request_student_access');
+            if (result.error) setError(result.error.message);
+            else await check();
+            setPending(false);
+          }}>Request student verification</button>}
+        <button className="secondary" type="button" disabled={pending} onClick={check}>Check status</button>
+      </div>
+    </section>}
+  </main>;
+}
+
+function Profile({ client, user }) {
+  const [status, setStatus] = useState('');
+  const [pending, setPending] = useState(false);
+  async function save(event) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const name = fields.get('name').trim();
+    const contact = fields.get('contact').trim();
+    if (!name) {
+      setStatus('Enter your name.');
+      return;
+    }
+    setPending(true);
+    const { error } = await client.auth.updateUser({ data: { display_name: name, ride_contact: contact } });
+    setStatus(error ? 'Could not save your profile. Try again.' : 'Profile updated.');
+    setPending(false);
+  }
+
+  return <main className="workspace wrap" id="main">
+    <h1>My profile</h1>
+    <section className="panel detail-card">
+      <form className="form-stack" onSubmit={save}>
+        <label>Display name<input name="name" defaultValue={user.user_metadata.display_name ?? ''} maxLength={70} required /></label>
+        <label>Sign-in email<input value={user.email ?? ''} readOnly /></label>
+        <label>Ride contact email (optional)<input type="email" name="contact" maxLength={254}
+          defaultValue={user.user_metadata.ride_contact ?? ''} /></label>
+        <p className="muted">Shared only with your driver or passenger after a seat is confirmed.</p>
+        <button className="primary" type="submit" disabled={pending}>Save profile</button>
+        <p role="status">{status}</p>
+      </form>
+    </section>
+  </main>;
+}
+
+export default function CougsRide({ mode = 'home', criteria = blankCriteria, rideId }) {
+  const [account, setAccount] = useState({ ready: false, client: null, user: null });
+  const [authError, setAuthError] = useState('');
+  const [browseIntent, setBrowseIntent] = useState(mode === 'offer' ? 'post' : null);
+
+  useEffect(() => {
+    const client = getSupabase();
+    if (!client) {
+      setAccount({ ready: true, client: null, user: null });
+      return;
+    }
+    const { data } = client.auth.onAuthStateChange((_event, session) => {
+      setAccount({ ready: true, client, user: session?.user ?? null });
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  function openAccount(intent) {
+    setBrowseIntent(intent);
+    focusRideAccess();
+  }
+
+  let content;
+  if (mode === 'home') {
+    content = <main id="main" className="wrap"><Landing /></main>;
+  } else if (!account.ready) {
+    content = <main id="main" className="workspace wrap"><p role="status">Loading…</p></main>;
+  } else if (!account.client) {
+    content = <main id="main" className="workspace wrap"><p role="status">Ride access is temporarily unavailable.</p></main>;
+  } else if (account.user && (mode === 'profile' || mode === 'sign-in')) {
+    content = <Profile client={account.client} user={account.user} />;
+  } else if (account.user) {
+    content = <StudentGate key={account.user.id + mode + (rideId ?? '')} client={account.client} user={account.user}
+      mode={mode} criteria={criteria} rideId={rideId} />;
+  } else {
+    content = <main id="main" className="workspace wrap">
+      {(mode === 'find' || mode === 'detail') && <PublicRideBoard client={account.client}
+        criteria={criteria} rideId={rideId} onAction={openAccount} />}
+      <div className="signin-wrap"><AccountForm client={account.client} intent={browseIntent} /></div>
+    </main>;
+  }
+
+  return (
+    <>
+      <header className="site-header">
+        <div className="wrap header-inner">
+          <Link className="wordmark" href="/" aria-label="CougsRide home"><span aria-hidden="true">↗</span>CougsRide</Link>
+          <nav className="site-nav" aria-label="Main navigation">
+            <Link href="/find" aria-current={mode === 'find' ? 'page' : undefined}>Find a Ride</Link>
+            <Link href="/offer" aria-current={mode === 'offer' ? 'page' : undefined}>Offer a Ride</Link>
+            <Link href="/my-rides" aria-current={mode === 'my-rides' ? 'page' : undefined}>My Rides</Link>
+          </nav>
+          {account.user ? <div className="button-row">
+            <Link className="secondary" href="/profile">Profile</Link>
+            <button type="button" className="secondary" onClick={async () => {
+              const { error } = await account.client.auth.signOut({ scope: 'local' });
+              setAuthError(error ? 'Could not sign out. Try again.' : '');
+            }}>Log out</button>
+          </div> : <Link className="secondary" href="/sign-in">Login / Sign Up</Link>}
+        </div>
+      </header>
+      {authError && <p className="wrap feedback error" role="alert">{authError}</p>}
+      {content}
+    </>
+  );
+}
