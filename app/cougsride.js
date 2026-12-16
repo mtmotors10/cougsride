@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RideMap from './ride-map';
 import { getSupabase } from './supabase';
@@ -19,7 +20,8 @@ function localDateTime(value) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function AccountForm({ client, intent }) {
+function AccountForm({ client, intent, standalone }) {
+  const router = useRouter();
   const [register, setRegister] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -28,6 +30,11 @@ function AccountForm({ client, intent }) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const credentials = { email: fields.get('email').trim(), password: fields.get('password') };
+    const name = register ? fields.get('name').trim() : '';
+    if (register && !name) {
+      setError('Enter your name.');
+      return;
+    }
     if (register && !schoolEmail.test(credentials.email)) {
       setError('Use your @wsu.edu email to register.');
       return;
@@ -36,10 +43,11 @@ function AccountForm({ client, intent }) {
     setError('');
     try {
       const result = register
-        ? await client.auth.signUp({ ...credentials, options: { data: { display_name: fields.get('name').trim() } } })
+        ? await client.auth.signUp({ ...credentials, options: { data: { display_name: name } } })
         : await client.auth.signInWithPassword(credentials);
       if (result.error) setError(result.error.message);
       else if (!result.data.session) setError('Account created. Check your email to finish signing in.');
+      else if (standalone) router.replace('/find');
     } catch {
       setError('Could not connect. Try again.');
     } finally {
@@ -263,7 +271,7 @@ function PublicRideBoard({ client, onAction, criteria = blankCriteria, rideId })
             <button className="secondary" type="button" disabled={ride.open_seats < 1}
               onClick={() => onAction('request')}>{ride.open_seats ? 'Request a Seat' : 'Ride full'}</button>
           </RideCard>)}
-          {!matches.length && <p className="empty">{emptyMessage}</p>}
+          {!matches.length && <p className="empty">{emptyMessage} <Link href="/offer">Offer a ride</Link></p>}
         </div>
       </>
     )}
@@ -279,8 +287,9 @@ function ContactLink({ email, label }) {
   return <a href={`mailto:${encodeURIComponent(email)}`}>{label}</a>;
 }
 
-function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId }) {
-  const [view, setView] = useState(mode === 'my-rides' || mode === 'offer' ? 'My rides' : 'Find rides');
+function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId, initialTab }) {
+  const router = useRouter();
+  const [view, setView] = useState(mode === 'my-rides' ? initialTab : mode === 'offer' ? 'My rides' : 'Find rides');
   const [rides, setRides] = useState([]);
   const [requests, setRequests] = useState([]);
   const [availability, setAvailability] = useState({});
@@ -363,6 +372,16 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
       seats: Number(form.get('seats')),
       contribution_cents: Math.round(Number(form.get('contribution')) * 100),
     };
+    if (!details.origin || !details.destination || !details.vehicle) {
+      setError('Enter a pickup location, destination, and vehicle.');
+      return;
+    }
+    if (!Number.isInteger(details.seats) || details.seats < 1 || details.seats > 8
+      || !Number.isInteger(details.contribution_cents)
+      || details.contribution_cents < 0 || details.contribution_cents > 10000) {
+      setError('Choose 1 to 8 seats and a gas contribution between $0 and $100.');
+      return;
+    }
     const occurrences = Number(form.get('occurrences') ?? 1);
     if (![1, 2, 3, 4].includes(occurrences)) {
       setError('Choose between one and four departures.');
@@ -379,7 +398,8 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
           new_departure: details.departure_at, new_seats: details.seats, new_contribution: details.contribution_cents, new_vehicle: details.vehicle,
         })
       : () => client.from('rides').insert(departures);
-    change(operation, editing ? 'Ride updated.' : occurrences === 1 ? 'Ride posted.' : `${occurrences} weekly departures posted.`, () => setShowForm(false));
+    change(operation, editing ? 'Ride updated.' : occurrences === 1 ? 'Ride posted.' : `${occurrences} weekly departures posted.`,
+      () => setShowForm(false));
   }
 
   const ownRequests = requests.filter((request) => request.passenger_id === user.id);
@@ -409,12 +429,14 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
     return <main className="workspace wrap" id="main">
       <Link href="/find">← Find a Ride</Link>
       <h1>Ride details</h1>
-      {message && <p className="feedback" role="status">{message}</p>}
+      {message && <p className="feedback" role="status">{message}{message.startsWith('Seat requested') &&
+        <> <Link href="/my-rides?tab=requests">View my seat requests</Link></>}</p>}
       {error && <p className="feedback error" role="alert">{error}</p>}
       {loading ? <p role="status">Loading ride…</p> : ride ?
         <div className="detail-card"><RideCard ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}>
           {ride.driver_id === user.id ? <Link href="/my-rides">Manage this ride</Link>
             : booking ? <div className="button-row"><span className="status">{booking.status === 'accepted' ? 'Confirmed' : booking.status}</span>
+                <Link href="/my-rides?tab=requests">View my seat requests</Link>
                 <ContactLink email={contacts[booking.id]} label="Email driver" /></div>
             : <button className="primary" type="button"
                 disabled={pending || !availability[ride.id] || ride.completed_at || Date.parse(ride.departure_at) <= Date.now()}
@@ -433,8 +455,8 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
             <button className="primary" type="button" disabled={pending} onClick={() => openForm()}>Post a ride</button>}
         </div>
       </div>
-      <nav className="view-nav" aria-label="Ride workspace">
-        {(mode === 'find' ? ['Find rides'] : ['My rides', 'My requests', 'Upcoming rides']).map((name) => (
+      {mode === 'my-rides' && <nav className="view-nav" aria-label="Ride workspace">
+        {['My rides', 'My requests', 'Upcoming rides'].map((name) => (
           <button key={name} type="button" aria-pressed={view === name} onClick={() => {
             setView(name);
             setShowForm(false);
@@ -443,8 +465,9 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
             load().catch((failure) => setError(failure.message));
           }}>{({'My rides': 'My Posted Rides', 'My requests': 'My Seat Requests', 'Upcoming rides': 'Upcoming Rides'})[name] ?? name}</button>
         ))}
-      </nav>
-      {message && <p className="feedback" role="status">{message}</p>}
+      </nav>}
+      {message && <p className="feedback" role="status">{message}{message.startsWith('Seat requested') &&
+        <> <Link href="/my-rides?tab=requests">View my seat requests</Link></>}</p>}
       {error && <p className="feedback error" role="alert">{error}</p>}
       {loading ? <p role="status">Loading rides…</p> : (
         <>
@@ -500,13 +523,14 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
                   </RideCard>;
                 })}
               </div>
-              {!found.length && <p className="empty">{emptyMessage}</p>}
+              {!found.length && <p className="empty">{emptyMessage} <Link href="/offer">Offer a ride</Link></p>}
             </>
           )}
           {view === 'My rides' && (
             <>
               {showForm && <RideForm key={editing?.id ?? destination} editing={editing} destination={destination} submit={submitRide}
-                cancel={() => setShowForm(false)} pending={pending} />}
+                cancel={() => mode === 'offer' ? router.push('/my-rides') : setShowForm(false)} pending={pending} />}
+              {mode === 'offer' && !showForm && <p className="nearby"><Link href="/my-rides">Manage posted rides and requests</Link></p>}
               {!ownRides.length && !showForm && <p className="empty">You haven’t posted any rides yet.</p>}
               <div className="ride-list">
                 {ownRides.map((ride) => (
@@ -559,8 +583,15 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
                 return ride && <RideCard key={request.id} ride={ride} openSeats={availability[ride.id]} driver={profiles[ride.driver_id]}>
                   <span className="status">{request.status === 'accepted' ? 'Confirmed' : request.status}</span>
                   <ContactLink email={contacts[request.id]} label="Email driver" />
-                  {request.status === 'pending' && <button type="button" className="secondary" disabled={pending}
-                    onClick={() => change(() => client.rpc('cancel_seat_request', { booking: request.id }), 'Request canceled.')}>Cancel request</button>}
+                  {['pending', 'accepted'].includes(request.status) && !ride.completed_at
+                    && Date.parse(ride.departure_at) > Date.now() && <button type="button" className="secondary" disabled={pending}
+                      onClick={() => {
+                        const confirmed = request.status === 'accepted';
+                        if (!confirmed || window.confirm('Cancel your confirmed seat and make it available to another rider?')) {
+                          change(() => client.rpc('cancel_seat_request', { booking: request.id }),
+                            confirmed ? 'Confirmed seat canceled. The seat is available again.' : 'Request canceled.');
+                        }
+                      }}>{request.status === 'accepted' ? 'Cancel confirmed seat' : 'Cancel request'}</button>}
 
                 </RideCard>;
               })}
@@ -572,7 +603,7 @@ function RideWorkspace({ client, user, mode, criteria = blankCriteria, rideId })
   );
 }
 
-function StudentGate({ client, user, mode, criteria, rideId }) {
+function StudentGate({ client, user, mode, criteria, rideId, initialTab }) {
   const [status, setStatus] = useState(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -595,7 +626,7 @@ function StudentGate({ client, user, mode, criteria, rideId }) {
   useEffect(() => { check(); }, [check]);
   useEffect(() => { if (intent) gate.current?.focus(); }, [intent]);
 
-  if (status === 'approved') return <RideWorkspace key={mode + (rideId ?? '')} client={client} user={user} mode={mode} criteria={criteria} rideId={rideId} />;
+  if (status === 'approved') return <RideWorkspace key={mode + (rideId ?? '') + (initialTab ?? '')} client={client} user={user} mode={mode} criteria={criteria} rideId={rideId} initialTab={initialTab} />;
 
   return <main id="main" className="workspace wrap">
     <PublicRideBoard client={client} criteria={criteria} rideId={rideId} onAction={(next) => {
@@ -661,7 +692,7 @@ function Profile({ client, user }) {
   </main>;
 }
 
-export default function CougsRide({ mode = 'home', criteria = blankCriteria, rideId }) {
+export default function CougsRide({ mode = 'home', criteria = blankCriteria, rideId, initialTab }) {
   const [account, setAccount] = useState({ ready: false, client: null, user: null });
   const [authError, setAuthError] = useState('');
   const [browseIntent, setBrowseIntent] = useState(mode === 'offer' ? 'post' : null);
@@ -690,16 +721,18 @@ export default function CougsRide({ mode = 'home', criteria = blankCriteria, rid
     content = <main id="main" className="workspace wrap"><p role="status">Loading…</p></main>;
   } else if (!account.client) {
     content = <main id="main" className="workspace wrap"><p role="status">Ride access is temporarily unavailable.</p></main>;
-  } else if (account.user && (mode === 'profile' || mode === 'sign-in')) {
+  } else if (account.user && (mode === 'profile')) {
     content = <Profile client={account.client} user={account.user} />;
+  } else if (account.user && mode === 'sign-in') {
+    content = <main id="main" className="workspace wrap"><p>You’re signed in. <Link href="/find">Find a Ride</Link></p></main>;
   } else if (account.user) {
     content = <StudentGate key={account.user.id + mode + (rideId ?? '')} client={account.client} user={account.user}
-      mode={mode} criteria={criteria} rideId={rideId} />;
+      mode={mode} criteria={criteria} rideId={rideId} initialTab={initialTab} />;
   } else {
     content = <main id="main" className="workspace wrap">
       {(mode === 'find' || mode === 'detail') && <PublicRideBoard client={account.client}
         criteria={criteria} rideId={rideId} onAction={openAccount} />}
-      <div className="signin-wrap"><AccountForm client={account.client} intent={browseIntent} /></div>
+      <div className="signin-wrap"><AccountForm client={account.client} intent={browseIntent} standalone={mode === 'sign-in'} /></div>
     </main>;
   }
 

@@ -21,3 +21,5 @@ Drivers can mark a ride complete after its departure.
 Apply [public-browse.sql](supabase/public-browse.sql) after the community migration to allow signed-out and unapproved visitors to browse ride summaries for common destinations. The public results omit driver identities, exact pickup details, and vehicle information. Requests and new listings still require approved access.
 
 Apply [product.sql](supabase/product.sql) last. It adds pending-request cancellation, labels demonstration rides, and supports an optional contact email shared only with the other participant in a confirmed ride.
+
+Apply [audit.sql](supabase/audit.sql) after product.sql to let a passenger release their own pending or confirmed seat before departure. Booking approval and cancellation use the same ride lock to keep seat availability consistent.
